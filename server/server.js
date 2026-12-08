@@ -48,18 +48,19 @@ function readBody(req) {
 const cleanKw = k => String(k).replace(/[<>\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
 const LANG_OK = new Set(['ru', 'uk', 'en']);
 
-async function transcribe(model, audio, mime, kw, langs) {
+async function transcribe(model, audio, mime, kw, langs, ctx) {
+  const prompt = ctx || PROMPT;
   const fd = new FormData();
   const ext = mime.includes('webm') ? 'webm' : mime.includes('mp4') ? 'm4a' : 'wav';
   fd.append('file', new Blob([audio], { type: mime }), 'clip.' + ext);
   fd.append('model', model);
   if (model === MODEL && !/^gpt-4o|^whisper/.test(model)) {
-    fd.append('prompt', PROMPT);
+    fd.append('prompt', prompt);
     for (const k of kw) fd.append('keywords[]', k);
     for (const l of langs) fd.append('languages[]', l);
   } else {
     // older models: one language, everything in the prompt
-    fd.append('prompt', PROMPT + ' Можливі препарати: ' + kw.join(', ').slice(0, 3000));
+    fd.append('prompt', prompt + ' Можливі терміни: ' + kw.join(', ').slice(0, 3000));
     if (langs.length === 1) fd.append('language', langs[0]);
   }
   const ac = new AbortController(); const to = setTimeout(() => ac.abort(), 20000);
@@ -90,15 +91,16 @@ http.createServer(async (req, res) => {
   if (audio.length < 1000) return send(res, 400, { error: 'no audio' });
   const mime = /^audio\/[\w.+-]+$/.test(body.mime || '') ? body.mime : 'audio/wav';
   const kw = [...new Set((Array.isArray(body.kw) ? body.kw : []).map(cleanKw).filter(Boolean))].slice(0, 400);
+  const ctx = typeof body.ctx === 'string' ? body.ctx.replace(/[<>\r\n]/g, ' ').trim().slice(0, 400) : '';
   const langs = (Array.isArray(body.langs) ? body.langs : ['ru', 'uk']).filter(l => LANG_OK.has(l)).slice(0, 3);
   const t0 = Date.now();
   try {
     let text, used = MODEL;
-    try { text = await transcribe(MODEL, audio, mime, kw, langs); }
+    try { text = await transcribe(MODEL, audio, mime, kw, langs, ctx); }
     catch (e) {
       if (e.status === 401 || e.status === 429 || !FALLBACK || FALLBACK === MODEL) throw e;
       console.warn('primary model failed:', e.status, e.message);
-      used = FALLBACK; text = await transcribe(FALLBACK, audio, mime, kw, langs);
+      used = FALLBACK; text = await transcribe(FALLBACK, audio, mime, kw, langs, ctx);
     }
     console.log(`stt ok ${used} ${audio.length}B ${Date.now() - t0}ms`);
     send(res, 200, { text, model: used, ms: Date.now() - t0 });
